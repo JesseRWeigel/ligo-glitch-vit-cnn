@@ -52,12 +52,22 @@ class SplitVerificationTests(unittest.TestCase):
                 original[100][1] = original[61][1] + 90
             elif defect == "omission_at_buffer_edge":
                 original[100][1] = original[61][1] + 60
+            if defect == "nonnumeric_gps":
+                train[1][1] = "unknown"
+            elif defect == "nonfinite_gps":
+                train[1][1] = float("inf")
+            elif defect == "empty_train":
+                train.clear()
             write_csv("gravity_spy_o3_filtered.csv", list(reversed(original)))
             write_csv("train_manifest.csv", train)
             write_csv("val_manifest.csv", original[62:77])
             write_csv("test_manifest.csv", original[77:100])
             stats = metadata / "split_statistics.json"
-            stats.write_text(json.dumps({"samples_excluded_in_gaps": 3 if defect == "bad_count" else 2}))
+            stats.write_text(json.dumps({
+                "samples_excluded_in_gaps": 3 if defect == "bad_count" else 2,
+                "verification_results": {"no_time_range_overlap": "PASS"},
+                "verification_details": {"no_time_range_overlap": {"status": "PASS"}},
+            }))
             result = subprocess.run(
                 [sys.executable, str(SCRIPT)], cwd=directory, capture_output=True, text=True
             )
@@ -136,3 +146,21 @@ class SplitVerificationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         detail = stats["verification_details"]["source_membership"]
         self.assertEqual(detail["source_only_rows_outside_gaps"], 0)
+
+    def test_invalid_inputs_replace_stale_pass_with_an_explicit_failure(self):
+        for defect, empty, invalid in [
+            ("nonnumeric_gps", [], {"train": 1}),
+            ("nonfinite_gps", [], {"train": 1}),
+            ("empty_train", ["train"], {}),
+        ]:
+            with self.subTest(defect=defect):
+                result, stats = self.run_verifier(defect)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(stats["verification_results"], {"input_validation": "FAIL"})
+                self.assertEqual(stats["verification_details"]["input_validation"], {
+                    "status": "FAIL",
+                    "empty_manifests": empty,
+                    "invalid_gps_rows": invalid,
+                })
+                self.assertEqual(stats["samples_excluded_in_gaps"], 2)

@@ -2,7 +2,7 @@
 """
 Programmatic verification of temporal train/val/test split.
 
-Runs 7 mandatory checks:
+After validating nonempty inputs and finite numeric GPS times, runs 7 mandatory checks:
 1. Temporal gap: all test samples >= 60s from nearest train sample
 2. Temporal gap: all val samples >= 60s from nearest train sample
 3. No ID overlap across splits
@@ -18,6 +18,7 @@ Convention: SI units, GPS time in seconds.
 
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -254,6 +255,38 @@ def check_source_membership(source_rows, assigned_rows, expected_excluded, gap_w
     return {"status": status, "source_only_ids": omitted, **details}
 
 
+def validate_input_times(manifests):
+    empty = []
+    invalid = {}
+    for name, manifest in manifests.items():
+        if manifest.empty:
+            empty.append(name)
+        times = pd.to_numeric(manifest["event_time"], errors="coerce").to_numpy(dtype=float)
+        count = int(np.count_nonzero(~np.isfinite(times)))
+        if count:
+            invalid[name] = count
+        manifest["event_time"] = times
+    return empty, invalid
+
+
+def write_verification(stats, results, details):
+    stats["verification_results"] = results
+    stats["verification_details"] = details
+    # Do not leave half a JSON report if the write is interrupted.
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=STATS_PATH.parent, prefix=".verify-", delete=False
+        ) as f:
+            temp_path = Path(f.name)
+            json.dump(stats, f, indent=2, allow_nan=False)
+        temp_path.replace(STATS_PATH)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+    print(f"\nUpdated {STATS_PATH} with verification results")
+
+
 def main():
     print("=" * 70)
     print("SPLIT VERIFICATION: Temporal Gap & Coverage Checks")
@@ -274,6 +307,19 @@ def main():
         stats = json.load(f)
 
     print(f"\nLoaded: train={len(train_df):,}, val={len(val_df):,}, test={len(test_df):,}")
+
+    empty, invalid = validate_input_times({
+        "train": train_df, "val": val_df, "test": test_df, "source": source_rows,
+    })
+    if empty or invalid:
+        print(f"[FAIL] Input validation: empty manifests={empty}; invalid GPS rows={invalid}",
+              file=sys.stderr)
+        write_verification(stats, {"input_validation": "FAIL"}, {
+            "input_validation": {
+                "status": "FAIL", "empty_manifests": empty, "invalid_gps_rows": invalid,
+            },
+        })
+        return 1
 
     train_times = train_df["event_time"].values
     val_times = val_df["event_time"].values
@@ -336,8 +382,7 @@ def main():
     # ------------------------------------------------------------------
     # Update split_statistics.json with verification results
     # ------------------------------------------------------------------
-    stats["verification_results"] = verification_results
-    stats["verification_details"] = {
+    write_verification(stats, verification_results, {
         "temporal_gap_test_vs_train": gap_test_train,
         "temporal_gap_val_vs_train": gap_val_train,
         "no_id_overlap": id_overlap,
@@ -345,11 +390,7 @@ def main():
         "class_coverage": class_cov,
         "split_ratio": ratio_check,
         "source_membership": membership_check,
-    }
-
-    with open(STATS_PATH, "w") as f:
-        json.dump(stats, f, indent=2)
-    print(f"\nUpdated {STATS_PATH} with verification results")
+    })
 
     return 0 if all_pass else 1
 
