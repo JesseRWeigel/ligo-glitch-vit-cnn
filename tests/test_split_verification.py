@@ -62,6 +62,14 @@ class SplitVerificationTests(unittest.TestCase):
             write_csv("train_manifest.csv", train)
             write_csv("val_manifest.csv", original[62:77])
             write_csv("test_manifest.csv", original[77:100])
+            if defect == "missing_val_file":
+                (metadata / "val_manifest.csv").unlink()
+            elif defect == "missing_source_column":
+                (metadata / "gravity_spy_o3_filtered.csv").write_text(
+                    "gravityspy_id,event_time\ntoy-0,1280000000\n"
+                )
+            elif defect == "empty_test_file":
+                (metadata / "test_manifest.csv").write_text("")
             stats = metadata / "split_statistics.json"
             stats.write_text(json.dumps({
                 "samples_excluded_in_gaps": 3 if defect == "bad_count" else 2,
@@ -163,4 +171,22 @@ class SplitVerificationTests(unittest.TestCase):
                     "empty_manifests": empty,
                     "invalid_gps_rows": invalid,
                 })
+                self.assertEqual(stats["samples_excluded_in_gaps"], 2)
+
+
+    def test_unreadable_manifests_invalidate_previous_verification(self):
+        for defect, manifest, reason in [
+            ("missing_val_file", "val", "val_manifest.csv"),
+            ("missing_source_column", "source", "ml_label"),
+            ("empty_test_file", "test", "test_manifest.csv"),
+        ]:
+            with self.subTest(defect=defect):
+                result, stats = self.run_verifier(defect)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(stats["verification_results"], {"input_validation": "FAIL"})
+                detail = stats["verification_details"]["input_validation"]
+                self.assertEqual(detail["status"], "FAIL")
+                self.assertEqual(set(detail["read_errors"]), {manifest})
+                self.assertIn(reason, detail["read_errors"][manifest])
                 self.assertEqual(stats["samples_excluded_in_gaps"], 2)
