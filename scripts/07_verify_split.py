@@ -292,25 +292,39 @@ def main():
     print("SPLIT VERIFICATION: Temporal Gap & Coverage Checks")
     print("=" * 70)
 
-    # Load manifests
-    source_columns = ["gravityspy_id", "ml_label", "event_time"]
-    text_dtype = dict.fromkeys(["gravityspy_id", "ml_label"], "string")
-    train_df = pd.read_csv(MANIFEST_DIR / "train_manifest.csv", dtype=text_dtype)
-    val_df = pd.read_csv(MANIFEST_DIR / "val_manifest.csv", dtype=text_dtype)
-    test_df = pd.read_csv(MANIFEST_DIR / "test_manifest.csv", dtype=text_dtype)
-    source_rows = pd.read_csv(
-        MANIFEST_DIR / "gravity_spy_o3_filtered.csv",
-        usecols=source_columns,
-        dtype=text_dtype,
-    )
+    # Load the report first so unreadable inputs can invalidate a previous pass.
     with STATS_PATH.open() as f:
         stats = json.load(f)
+    source_columns = ["gravityspy_id", "ml_label", "event_time"]
+    text_dtype = dict.fromkeys(["gravityspy_id", "ml_label"], "string")
+    filenames = {
+        "train": "train_manifest.csv",
+        "val": "val_manifest.csv",
+        "test": "test_manifest.csv",
+        "source": "gravity_spy_o3_filtered.csv",
+    }
+    manifests = {}
+    read_errors = {}
+    for name, filename in filenames.items():
+        try:
+            manifests[name] = pd.read_csv(
+                MANIFEST_DIR / filename, usecols=source_columns, dtype=text_dtype
+            )
+        except (OSError, ValueError) as exc:
+            read_errors[name] = f"{filename}: {exc}"
+            print(f"[FAIL] {read_errors[name]}", file=sys.stderr)
+    if read_errors:
+        write_verification(stats, {"input_validation": "FAIL"}, {
+            "input_validation": {"status": "FAIL", "read_errors": read_errors},
+        })
+        return 1
 
+    train_df, val_df, test_df, source_rows = (
+        manifests[name] for name in ("train", "val", "test", "source")
+    )
     print(f"\nLoaded: train={len(train_df):,}, val={len(val_df):,}, test={len(test_df):,}")
 
-    empty, invalid = validate_input_times({
-        "train": train_df, "val": val_df, "test": test_df, "source": source_rows,
-    })
+    empty, invalid = validate_input_times(manifests)
     if empty or invalid:
         print(f"[FAIL] Input validation: empty manifests={empty}; invalid GPS rows={invalid}",
               file=sys.stderr)
