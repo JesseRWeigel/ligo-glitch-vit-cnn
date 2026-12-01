@@ -60,9 +60,9 @@ def compute_split_boundaries(event_times: np.ndarray):
     1. Sort all event times.
     2. Find the 70th and 85th percentile times.
     3. Place train_end just before the 70th percentile boundary.
-    4. Place val_start at first event > train_end + GAP_SECONDS.
+    4. Place val_start at first event at least GAP_SECONDS after train_end.
     5. Place val_end just before the 85th percentile boundary.
-    6. Place test_start at first event > val_end + GAP_SECONDS.
+    6. Place test_start at first event at least GAP_SECONDS after val_end.
     """
     sorted_times = np.sort(event_times)
     n = len(sorted_times)
@@ -77,10 +77,10 @@ def compute_split_boundaries(event_times: np.ndarray):
     # Train: all events <= boundary_70
     train_end = boundary_70
 
-    # Val start: first event that is > train_end + GAP
-    val_candidates = sorted_times[sorted_times > train_end + GAP_SECONDS]
+    # Val start: first event at least GAP_SECONDS after train_end
+    val_candidates = sorted_times[sorted_times - train_end >= GAP_SECONDS]
     if len(val_candidates) == 0:
-        raise ValueError("No events found after train_end + gap. Data too sparse.")
+        raise ValueError(f"No events at least {GAP_SECONDS}s after the train endpoint. Data too sparse.")
     val_start = val_candidates[0]
 
     # Val end: last event <= boundary_85
@@ -98,10 +98,10 @@ def compute_split_boundaries(event_times: np.ndarray):
         else:
             val_end = available[target_val_count - 1]
 
-    # Test start: first event > val_end + GAP
-    test_candidates = sorted_times[sorted_times > val_end + GAP_SECONDS]
+    # Test start: first event at least GAP_SECONDS after val_end
+    test_candidates = sorted_times[sorted_times - val_end >= GAP_SECONDS]
     if len(test_candidates) == 0:
-        raise ValueError("No events found after val_end + gap. Data too sparse.")
+        raise ValueError(f"No events at least {GAP_SECONDS}s after the validation endpoint. Data too sparse.")
     test_start = test_candidates[0]
 
     return {
