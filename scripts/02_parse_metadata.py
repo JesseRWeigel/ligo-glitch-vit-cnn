@@ -53,7 +53,20 @@ def load_o3_data():
     frames = []
     for fpath in paths:
         fname = fpath.name
-        df = pd.read_csv(fpath)
+        try:
+            df = pd.read_csv(fpath)
+        except pd.errors.EmptyDataError as exc:
+            raise ValueError(f"{fname} has no data rows") from exc
+        if df.empty:
+            raise ValueError(f"{fname} has no data rows")
+        if "ifo" not in df.columns:
+            raise ValueError(f"{fname} is missing the ifo column")
+
+        expected_ifo = fpath.stem.split("_", 1)[0]
+        mismatched = int((~df["ifo"].eq(expected_ifo).fillna(False)).sum())
+        if mismatched:
+            raise ValueError(f"{fname} contains {mismatched} row(s) not labeled {expected_ifo}")
+
         print(f"Loaded {fname}: {len(df)} rows, {df.ml_label.nunique()} unique labels")
         frames.append(df)
 

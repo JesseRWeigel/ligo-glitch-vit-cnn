@@ -18,7 +18,10 @@ FILES = [("H1", "O3a", 1238166100), ("H1", "O3b", 1256655700),
 
 
 class MetadataParseTests(unittest.TestCase):
-    def run_parser(self, *, missing=(), invalid=False, optimized=False):
+    def run_parser(
+        self, *, missing=(), empty=(), blank=(), missing_ifo=(), wrong_detector=(),
+        invalid=False, optimized=False,
+    ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             raw = root / "data/raw/zenodo_5649212"
@@ -29,13 +32,21 @@ class MetadataParseTests(unittest.TestCase):
                     continue
                 with (raw / name).open("w", newline="") as handle:
                     writer = csv.writer(handle)
-                    writer.writerow(COLUMNS)
-                    for index in range(2000):
+                    if name in blank:
+                        continue
+                    ifo_index = COLUMNS.index("ifo")
+                    columns = [col for col in COLUMNS if col != "ifo"] if name in missing_ifo else COLUMNS
+                    writer.writerow(columns)
+                    for index in range(0 if name in empty else 2000):
+                        row_detector = "H1" if name in wrong_detector and index == 0 else detector
                         snr = "" if invalid and index == 0 else 10
-                        writer.writerow([
-                            f"{detector}-{run}-{index}", start + index, detector,
+                        row = [
+                            f"{detector}-{run}-{index}", start + index, row_detector,
                             CLASSES[index % len(CLASSES)], 0.99, snr, 100, 100, 20, 1, 8,
-                        ])
+                        ]
+                        if name in missing_ifo:
+                            del row[ifo_index]
+                        writer.writerow(row)
             script = root / "scripts" / SCRIPT.name
             script.parent.mkdir()
             shutil.copyfile(SCRIPT, script)
@@ -59,6 +70,26 @@ class MetadataParseTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("NaN found in snr", result.stderr)
                 self.assertEqual(output, "previous verified metadata\n")
+
+    def test_empty_partition_fails_and_preserves_previous_output(self):
+        for shape in ("empty", "blank"):
+            with self.subTest(shape=shape):
+                result, output = self.run_parser(**{shape: ("L1_O3b.csv",)})
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("L1_O3b.csv has no data rows", result.stderr)
+                self.assertEqual(output, "previous verified metadata\n")
+
+    def test_missing_ifo_column_identifies_partition(self):
+        result, output = self.run_parser(missing_ifo=("L1_O3b.csv",))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("L1_O3b.csv is missing the ifo column", result.stderr)
+        self.assertEqual(output, "previous verified metadata\n")
+
+    def test_wrong_detector_fails_and_preserves_previous_output(self):
+        result, output = self.run_parser(wrong_detector=("L1_O3b.csv",))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("L1_O3b.csv contains 1 row(s) not labeled L1", result.stderr)
+        self.assertEqual(output, "previous verified metadata\n")
 
     def test_complete_input_writes_all_partitions(self):
         result, output = self.run_parser()
