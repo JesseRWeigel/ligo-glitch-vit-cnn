@@ -5,6 +5,7 @@ Pillow>=10.0
 matplotlib>=3.8
 tqdm>=4.66
 requests>=2.31
+aiohttp>=3.9
 scikit-learn>=1.4
 h5py>=3.10
 joblib>=1.3

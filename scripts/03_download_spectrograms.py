@@ -383,19 +383,21 @@ def validate_downloads(df: pd.DataFrame, n_samples: int = 100) -> dict:
             fpath = SPECTROGRAMS_DIR / row["ml_label"] / f"{row['gravityspy_id']}_{dur_label}s.png"
             if fpath.exists():
                 try:
-                    img = Image.open(fpath)
-                    if img.size == TARGET_SIZE and img.mode == "RGB":
-                        dim_ok += 1
-                    else:
-                        dim_fail += 1
-                        dim_errors.append(
-                            f"{fpath.name}: size={img.size}, mode={img.mode}"
-                        )
+                    with Image.open(fpath) as img:
+                        if img.format != "PNG" or img.size != TARGET_SIZE or img.mode != "RGB":
+                            dim_fail += 1
+                            dim_errors.append(
+                                f"{fpath.name}: format={img.format}, size={img.size}, mode={img.mode}"
+                            )
+                        else:
+                            # Image.open reads the header, not the pixel data.
+                            img.load()
+                            dim_ok += 1
                 except Exception as e:
                     dim_fail += 1
                     dim_errors.append(f"{fpath.name}: {e}")
 
-    logger.info(f"Dimension check: {dim_ok} OK, {dim_fail} FAIL out of {dim_ok+dim_fail} checked")
+    logger.info(f"Sample image check: {dim_ok} OK, {dim_fail} FAIL out of {dim_ok+dim_fail} checked")
     if dim_errors:
         for err in dim_errors[:10]:
             logger.warning(f"  {err}")
@@ -458,6 +460,11 @@ def main():
     with open(val_path, "w") as f:
         json.dump(validation, f, indent=2)
     logger.info(f"Validation saved to {val_path}")
+
+    # Sample integrity must pass even when all expected paths exist.
+    if validation["sample_dim_fail"]:
+        logger.error("Validation failed: sampled spectrograms are invalid")
+        sys.exit(1)
 
     # Summary
     cov = validation["coverage_pct"]

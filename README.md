@@ -108,6 +108,9 @@ the two omitted gap events), and macro-F1 on the two invented test rows. The
 tests reject duplicate IDs, missing membership, and a cross-split gap violation.
 Mocked HTTP tests also check that cached metadata matches Zenodo's checksum when
 one is advertised and that failed downloads do not replace the destination.
+The spectrogram validation CLI also runs against local fixtures and exits
+nonzero when a sampled image is unreadable or not a 224 × 224 RGB PNG, even
+if all expected files are present. This is a sample, not a full image audit.
 This is a wiring check with stipulated predictions. Neither checkpoints, bootstraps,
 training seeds nor the scientific findings are verified by this smoke run.
 
