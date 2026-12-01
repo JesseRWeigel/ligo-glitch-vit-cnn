@@ -123,7 +123,7 @@ checked-in archives, which lack this field.
 ```bash
 # Phase 1: Data acquisition and preparation
 python scripts/01_download_metadata.py
-python scripts/02_parse_metadata.py  # Requires both O3 partitions for both detectors
+python scripts/02_parse_metadata.py  # Requires four nonempty O3 files labeled with their named detector
 python scripts/03_download_spectrograms.py
 python scripts/04_class_distribution.py
 python scripts/06_temporal_split.py
