@@ -130,7 +130,7 @@ python scripts/02_parse_metadata.py  # Requires four nonempty O3 files labeled w
 python scripts/03_download_spectrograms.py
 python scripts/04_class_distribution.py
 python scripts/06_temporal_split.py
-python scripts/07_verify_split.py     # Must pass all 7 checks
+python scripts/07_verify_split.py     # Must pass all 8 checks, including canonical image paths
 
 # Phase 2: CNN baseline
 python scripts/09_train_cnn_baseline.py

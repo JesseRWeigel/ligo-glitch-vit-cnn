@@ -2,7 +2,7 @@
 """
 Programmatic verification of temporal train/val/test split.
 
-After validating nonempty inputs and finite numeric GPS times, runs 7 mandatory checks:
+After validating nonempty inputs and finite numeric GPS times, runs 8 mandatory checks:
 1. Temporal gap: all test samples >= 60s from nearest train sample
 2. Temporal gap: all val samples >= 60s from nearest train sample
 3. No ID overlap across splits
@@ -10,6 +10,7 @@ After validating nonempty inputs and finite numeric GPS times, runs 7 mandatory 
 5. Class coverage: all 23 classes have >= 1 test sample
 6. Split ratio within acceptable bounds
 7. Source ID, label and GPS time reconciliation, plus omitted-event location
+8. Canonical spectrogram paths match each event, class and duration
 
 Uses binary search (O(N log N)) for gap verification.
 
@@ -27,6 +28,8 @@ import pandas as pd
 GAP_SECONDS = 60
 GPS_ROUNDTRIP_TOLERANCE_SECONDS = 1e-6
 EXPECTED_CLASSES = 23
+IMAGE_DURATIONS = ("0.5", "1.0", "2.0", "4.0")
+IMAGE_PATH_COLUMNS = [f"image_path_{duration}s" for duration in IMAGE_DURATIONS]
 
 TRAIN_RANGE = (0.60, 0.80)
 VAL_RANGE = (0.08, 0.25)
@@ -255,6 +258,26 @@ def check_source_membership(source_rows, assigned_rows, expected_excluded, gap_w
     return {"status": status, "source_only_ids": omitted, **details}
 
 
+def check_image_paths(splits) -> dict:
+    """Check pointers without requiring images to be downloaded."""
+    mismatches = {}
+    for name, manifest in splits.items():
+        expected_prefix = "data/spectrograms/" + manifest["ml_label"] + "/" + manifest["gravityspy_id"]
+        for duration, column in zip(IMAGE_DURATIONS, IMAGE_PATH_COLUMNS):
+            expected_path = expected_prefix + f"_{duration}s.png"
+            matches = manifest[column].eq(expected_path).fillna(False)
+            count = int((~matches).sum())
+            if count:
+                mismatches.setdefault(name, {})[column] = count
+
+    status = "FAIL" if mismatches else "PASS"
+    print(f"  [{status}] Manifest spectrogram paths")
+    for name, columns in mismatches.items():
+        for column, count in columns.items():
+            print(f"    {name} {column}: {count} mismatched or missing")
+    return {"status": status, "mismatch_rows": mismatches}
+
+
 def validate_input_times(manifests):
     empty = []
     invalid = {}
@@ -306,9 +329,12 @@ def main():
     manifests = {}
     read_errors = {}
     for name, filename in filenames.items():
+        image_columns = [] if name == "source" else IMAGE_PATH_COLUMNS
         try:
             manifests[name] = pd.read_csv(
-                MANIFEST_DIR / filename, usecols=source_columns, dtype=text_dtype
+                MANIFEST_DIR / filename,
+                usecols=source_columns + image_columns,
+                dtype={**text_dtype, **dict.fromkeys(image_columns, "string")},
             )
         except (OSError, ValueError) as exc:
             read_errors[name] = f"{filename}: {exc}"
@@ -372,6 +398,9 @@ def main():
         ((train_times.max(), val_times.min()), (val_times.max(), test_times.min())),
     )
 
+    # Check 8: Prevent swapped image pointers from invalidating the split's independence.
+    path_check = check_image_paths({"train": train_df, "val": val_df, "test": test_df})
+
     # ------------------------------------------------------------------
     # Aggregate results
     # ------------------------------------------------------------------
@@ -383,6 +412,7 @@ def main():
         "class_coverage": class_cov["status"],
         "split_ratio": ratio_check["status"],
         "source_membership": membership_check["status"],
+        "image_paths": path_check["status"],
     }
 
     all_pass = all(v == "PASS" for v in verification_results.values())
@@ -404,6 +434,7 @@ def main():
         "class_coverage": class_cov,
         "split_ratio": ratio_check,
         "source_membership": membership_check,
+        "image_paths": path_check,
     })
 
     return 0 if all_pass else 1
