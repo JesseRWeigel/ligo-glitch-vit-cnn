@@ -19,11 +19,38 @@ class SplitVerificationTests(unittest.TestCase):
                 for i in range(102)
             ]
 
+            duration_views = ("0.5", "1.0", "2.0", "4.0")
+
             def write_csv(name, rows):
+                columns = ["gravityspy_id", "event_time", "ml_label"]
+                is_manifest = name.endswith("_manifest.csv")
+                if is_manifest:
+                    columns += [f"image_path_{duration}s" for duration in duration_views]
+                if defect == "missing_path_column" and name == "test_manifest.csv":
+                    columns.remove("image_path_1.0s")
                 with (metadata / name).open("w", newline="") as f:
                     writer = csv.writer(f)
-                    writer.writerow(["gravityspy_id", "event_time", "ml_label"])
-                    writer.writerows(rows)
+                    writer.writerow(columns)
+                    for index, row in enumerate(rows):
+                        if not is_manifest:
+                            writer.writerow(row)
+                            continue
+                        event_id, _, label = row
+                        paths = [
+                            f"data/spectrograms/{label}/{event_id}_{duration}s.png"
+                            for duration in duration_views
+                        ]
+                        if name == "test_manifest.csv" and index == 0:
+                            if defect == "train_image_in_test":
+                                train_id, _, train_label = train[0]
+                                paths[1] = f"data/spectrograms/{train_label}/{train_id}_1.0s.png"
+                            elif defect == "wrong_duration":
+                                paths[0] = paths[1]
+                            elif defect == "blank_path":
+                                paths[3] = ""
+                        if defect == "missing_path_column" and name == "test_manifest.csv":
+                            del paths[1]
+                        writer.writerow(row + paths)
 
             train = [row.copy() for row in original[:62]]
             if defect == "foreign":
@@ -88,6 +115,9 @@ class SplitVerificationTests(unittest.TestCase):
         self.assertEqual(detail["source_only_ids"], 2)
         self.assertEqual(detail["assigned_label_mismatch_rows"], 0)
         self.assertEqual(detail["status"], "PASS")
+        self.assertEqual(stats["verification_details"]["image_paths"], {
+            "status": "PASS", "mismatch_rows": {},
+        })
 
     def test_swapped_labels_fail_even_with_unchanged_ids_and_class_counts(self):
         result, stats = self.run_verifier("swapped_labels")
@@ -128,9 +158,15 @@ class SplitVerificationTests(unittest.TestCase):
                 statuses = stats["verification_results"]
                 self.assertEqual(statuses["source_membership"], "FAIL")
                 self.assertTrue(
-                    all(status == "PASS" for key, status in statuses.items() if key != "source_membership")
+                    all(
+                        status == "PASS" for key, status in statuses.items()
+                        if key not in {"source_membership", "image_paths"}
+                    )
                 )
                 self.assertTrue(stats["verification_details"]["source_membership"][metric])
+                self.assertEqual(
+                    statuses["image_paths"], "FAIL" if defect in {"missing", "missing_label"} else "PASS"
+                )
 
     def test_omitted_event_inside_training_fails_even_with_matching_counts(self):
         result, stats = self.run_verifier("wrong_exclusion_same_count")
@@ -190,3 +226,23 @@ class SplitVerificationTests(unittest.TestCase):
                 self.assertEqual(set(detail["read_errors"]), {manifest})
                 self.assertIn(reason, detail["read_errors"][manifest])
                 self.assertEqual(stats["samples_excluded_in_gaps"], 2)
+
+    def test_path_mismatch_invalidates_verification_even_when_event_metadata_matches(self):
+        for defect, duration in [
+            ("train_image_in_test", "1.0"),
+            ("wrong_duration", "0.5"),
+            ("blank_path", "4.0"),
+        ]:
+            with self.subTest(defect=defect):
+                result, stats = self.run_verifier(defect)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(stats["verification_results"]["source_membership"], "PASS")
+                detail = stats["verification_details"]["image_paths"]
+                self.assertEqual(detail["status"], "FAIL")
+                self.assertEqual(detail["mismatch_rows"], {"test": {f"image_path_{duration}s": 1}})
+
+    def test_missing_path_column_invalidates_previous_verification(self):
+        result, stats = self.run_verifier("missing_path_column")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(stats["verification_results"], {"input_validation": "FAIL"})
+        self.assertIn("image_path_1.0s", stats["verification_details"]["input_validation"]["read_errors"]["test"])
