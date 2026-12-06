@@ -97,6 +97,18 @@ class SplitVerificationTests(unittest.TestCase):
                 )
             elif defect == "empty_test_file":
                 (metadata / "test_manifest.csv").write_text("")
+            elif defect in ("duplicate_path_header", "duplicate_source_label_header"):
+                filename, column = (
+                    ("test_manifest.csv", "image_path_1.0s") if defect == "duplicate_path_header"
+                    else ("gravity_spy_o3_filtered.csv", "ml_label")
+                )
+                path = metadata / filename
+                with path.open(newline="") as f:
+                    rows = list(csv.reader(f))
+                with path.open("w", newline="") as f:
+                    writer = csv.writer(f)
+                    writer.writerow(rows[0] + [column])
+                    writer.writerows(row + ["conflicting-value"] for row in rows[1:])
             stats = metadata / "split_statistics.json"
             stats.write_text(json.dumps({
                 "samples_excluded_in_gaps": 3 if defect == "bad_count" else 2,
@@ -107,6 +119,18 @@ class SplitVerificationTests(unittest.TestCase):
                 [sys.executable, str(SCRIPT)], cwd=directory, capture_output=True, text=True
             )
             return result, json.loads(stats.read_text())
+
+    def test_duplicate_required_headers_replace_stale_pass(self):
+        for defect, manifest, column in (
+            ("duplicate_path_header", "test", "image_path_1.0s"),
+            ("duplicate_source_label_header", "source", "ml_label"),
+        ):
+            with self.subTest(defect=defect):
+                result, stats = self.run_verifier(defect)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(stats["verification_results"], {"input_validation": "FAIL"})
+                errors = stats["verification_details"]["input_validation"]["read_errors"]
+                self.assertIn(f"duplicate required CSV headers: {column}", errors[manifest])
 
     def test_clean_split_reports_source_membership(self):
         result, stats = self.run_verifier()

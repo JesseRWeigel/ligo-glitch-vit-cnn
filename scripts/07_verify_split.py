@@ -17,9 +17,11 @@ Uses binary search (O(N log N)) for gap verification.
 Convention: SI units, GPS time in seconds.
 """
 
+import csv
 import json
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -310,6 +312,21 @@ def write_verification(stats, results, details):
     print(f"\nUpdated {STATS_PATH} with verification results")
 
 
+def read_manifest(path, required_columns, text_dtype):
+    """Reject ambiguous required columns before pandas can suffix duplicate headers."""
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        header = next(
+            (row for row in csv.reader(f) if row and (len(row) > 1 or row[0].strip())),
+            [],
+        )
+        duplicates = sorted(name for name, count in Counter(header).items()
+                            if count > 1 and name in required_columns)
+        if duplicates:
+            raise ValueError(f"duplicate required CSV headers: {', '.join(duplicates)}")
+        f.seek(0)
+        return pd.read_csv(f, usecols=required_columns, dtype=text_dtype)
+
+
 def main():
     print("=" * 70)
     print("SPLIT VERIFICATION: Temporal Gap & Coverage Checks")
@@ -331,12 +348,12 @@ def main():
     for name, filename in filenames.items():
         image_columns = [] if name == "source" else IMAGE_PATH_COLUMNS
         try:
-            manifests[name] = pd.read_csv(
+            manifests[name] = read_manifest(
                 MANIFEST_DIR / filename,
-                usecols=source_columns + image_columns,
-                dtype={**text_dtype, **dict.fromkeys(image_columns, "string")},
+                required_columns=source_columns + image_columns,
+                text_dtype={**text_dtype, **dict.fromkeys(image_columns, "string")},
             )
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, csv.Error) as exc:
             read_errors[name] = f"{filename}: {exc}"
             print(f"[FAIL] {read_errors[name]}", file=sys.stderr)
     if read_errors:
