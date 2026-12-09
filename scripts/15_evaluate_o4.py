@@ -133,15 +133,29 @@ def verify_o3_reproduction(cnn_model, vit_model, device):
     log.info("STEP 1: Reproducing O3 test metrics")
     log.info("=" * 60)
 
+    o3_ref = pd.read_csv(O3_COMPARISON)
+    required_columns = {"class", "cnn_f1", "vit_f1"}
+    if missing := required_columns - set(o3_ref.columns):
+        raise ValueError(f"O3 reference missing columns: {', '.join(sorted(missing))}")
+    o3_ref_classes = o3_ref.loc[
+        ~o3_ref["class"].isin(["MACRO_ALL", "MACRO_RARE", "MACRO_COMMON"])
+    ].copy()
+    classes = o3_ref_classes["class"]
+    if (classes.isna().any() or classes.duplicated().any()
+            or set(classes) != set(O3_CLASSES)):
+        raise ValueError("O3 reference class rows must contain each expected class exactly once")
+    for column in ("cnn_f1", "vit_f1"):
+        scores = pd.to_numeric(o3_ref_classes[column], errors="coerce")
+        if not (np.isfinite(scores) & scores.between(0, 1)).all():
+            raise ValueError(f"O3 reference {column} must contain finite F1 scores in [0, 1]")
+        o3_ref_classes[column] = scores
+
     o3_test = pd.read_csv(O3_TEST_MANIFEST)
     transform = eval_transforms(224)
 
     dataset = SpectrogramDataset(o3_test, "image_path_1.0s", "ml_label", transform)
     loader = DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=False,
                         num_workers=NUM_WORKERS, pin_memory=True)
-
-    o3_ref = pd.read_csv(O3_COMPARISON)
-    o3_ref_classes = o3_ref[~o3_ref["class"].str.startswith("MACRO")]
 
     log.info("Running CNN on O3 test set...")
     cnn_preds, cnn_labels = run_inference(cnn_model, loader, device)
@@ -156,13 +170,12 @@ def verify_o3_reproduction(cnn_model, vit_model, device):
 
     for _, row in o3_ref_classes.iterrows():
         cls = row["class"]
-        if cls not in cnn_metrics["per_class"]:
-            continue
-
         ref_cnn_f1 = row["cnn_f1"]
         ref_vit_f1 = row["vit_f1"]
         got_cnn_f1 = cnn_metrics["per_class"][cls]["f1"]
         got_vit_f1 = vit_metrics["per_class"][cls]["f1"]
+        if not (0 <= got_cnn_f1 <= 1 and 0 <= got_vit_f1 <= 1):
+            raise ValueError(f"O3 measured F1 for {cls} must be finite and in [0, 1]")
 
         cnn_diff = abs(got_cnn_f1 - ref_cnn_f1)
         vit_diff = abs(got_vit_f1 - ref_vit_f1)
