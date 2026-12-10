@@ -1,13 +1,16 @@
 """Validate downloaded spectrograms through the offline CLI."""
 
 import csv
+import importlib.util
 import json
+import logging
 import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from PIL import Image
@@ -66,3 +69,37 @@ class SpectrogramValidationTest(unittest.TestCase):
         self.assertEqual(report["coverage_pct"], 100.0)
         self.assertEqual(report["sample_dim_fail"], 1)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_failed_png_write_never_leaves_a_partial_download(self):
+        spec = importlib.util.spec_from_file_location("download_fixture", self.script)
+        module = importlib.util.module_from_spec(spec)
+        with patch("logging.FileHandler", return_value=logging.NullHandler()):
+            spec.loader.exec_module(module)
+        png = (self.images / "fixture_1.0s.png").read_bytes()
+        dest = self.images / "replacement.png"
+
+        def fail_mid_write(_image, stream, **_kwargs):
+            if not hasattr(stream, "write"):
+                with open(stream, "wb") as file:
+                    file.write(b"partial")
+            else:
+                stream.write(b"partial")
+            raise OSError("fixture disk write failed")
+
+        for previous in (None, png):
+            with self.subTest(existing=previous is not None):
+                if previous is not None:
+                    dest.write_bytes(previous)
+                with patch.object(Image.Image, "save", fail_mid_write):
+                    with self.assertRaisesRegex(OSError, "fixture disk write failed"):
+                        module._process_and_save(png, dest)
+                if previous is None:
+                    self.assertFalse(dest.exists())
+                else:
+                    self.assertEqual(dest.read_bytes(), previous)
+                self.assertFalse(list(self.images.glob("*.tmp")))
+
+        module._process_and_save(png, dest)
+        with Image.open(dest) as image:
+            image.load()
+            self.assertEqual((image.format, image.size, image.mode), ("PNG", (224, 224), "RGB"))

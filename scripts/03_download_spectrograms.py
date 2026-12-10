@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -154,7 +155,20 @@ def _process_and_save(data: bytes, save_path: Path):
         img = img.resize(TARGET_SIZE, Image.BILINEAR)
 
     save_path.parent.mkdir(parents=True, exist_ok=True)
-    img.save(save_path, format="PNG")
+    # Resume treats an existing destination as complete. Expose the final name
+    # only after the encoder and file close succeed.
+    staged_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=save_path.parent, prefix=f".{save_path.name}.",
+            suffix=".tmp", delete=False,
+        ) as output:
+            staged_path = Path(output.name)
+            img.save(output, format="PNG")
+        os.replace(staged_path, save_path)
+    finally:
+        if staged_path is not None:
+            staged_path.unlink(missing_ok=True)
 
 
 async def download_batch(
