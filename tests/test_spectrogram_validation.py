@@ -70,11 +70,15 @@ class SpectrogramValidationTest(unittest.TestCase):
         self.assertEqual(report["sample_dim_fail"], 1)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
-    def test_failed_png_write_never_leaves_a_partial_download(self):
+    def load_script(self):
         spec = importlib.util.spec_from_file_location("download_fixture", self.script)
         module = importlib.util.module_from_spec(spec)
         with patch("logging.FileHandler", return_value=logging.NullHandler()):
             spec.loader.exec_module(module)
+        return module
+
+    def test_failed_png_write_never_leaves_a_partial_download(self):
+        module = self.load_script()
         png = (self.images / "fixture_1.0s.png").read_bytes()
         dest = self.images / "replacement.png"
 
@@ -103,3 +107,22 @@ class SpectrogramValidationTest(unittest.TestCase):
         with Image.open(dest) as image:
             image.load()
             self.assertEqual((image.format, image.size, image.mode), ("PNG", (224, 224), "RGB"))
+
+    def test_interrupted_checkpoint_write_preserves_resume_state(self):
+        module = self.load_script()
+        previous = {"completed_ids": ["fixture"], "failed_ids": [], "stats": {}}
+        next_progress = {"completed_ids": ["fixture", "next"], "failed_ids": [], "stats": {}}
+        module.save_progress(previous)
+
+        def fail_mid_write(_data, stream, **_kwargs):
+            stream.write('{"completed_ids":')
+            raise OSError("fixture checkpoint write failed")
+
+        with patch.object(module.json, "dump", fail_mid_write):
+            with self.assertRaisesRegex(OSError, "fixture checkpoint write failed"):
+                module.save_progress(next_progress)
+
+        self.assertEqual(module.load_progress(), previous)
+        self.assertFalse(list(self.images.parent.glob("*.tmp")))
+        module.save_progress(next_progress)
+        self.assertEqual(module.load_progress(), next_progress)

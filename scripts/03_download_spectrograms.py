@@ -28,6 +28,7 @@ import os
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import aiohttp
@@ -71,6 +72,23 @@ logger = logging.getLogger(__name__)
 # Progress tracking
 # ---------------------------------------------------------------------------
 
+@contextmanager
+def atomic_output(path: Path, mode: str, **open_options):
+    """Publish a completed file without truncating the previous destination."""
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode=mode, dir=path.parent, prefix=f".{path.name}.",
+            suffix=".tmp", delete=False, **open_options,
+        ) as output:
+            staged = Path(output.name)
+            yield output
+        os.replace(staged, path)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
 def load_progress() -> dict:
     """Load download progress from JSON checkpoint file."""
     if PROGRESS_FILE.exists():
@@ -82,7 +100,7 @@ def load_progress() -> dict:
 def save_progress(progress: dict):
     """Save download progress to JSON checkpoint file."""
     PROGRESS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(PROGRESS_FILE, "w") as f:
+    with atomic_output(PROGRESS_FILE, "w", encoding="utf-8") as f:
         json.dump(progress, f)
 
 
@@ -155,20 +173,9 @@ def _process_and_save(data: bytes, save_path: Path):
         img = img.resize(TARGET_SIZE, Image.BILINEAR)
 
     save_path.parent.mkdir(parents=True, exist_ok=True)
-    # Resume treats an existing destination as complete. Expose the final name
-    # only after the encoder and file close succeed.
-    staged_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb", dir=save_path.parent, prefix=f".{save_path.name}.",
-            suffix=".tmp", delete=False,
-        ) as output:
-            staged_path = Path(output.name)
-            img.save(output, format="PNG")
-        os.replace(staged_path, save_path)
-    finally:
-        if staged_path is not None:
-            staged_path.unlink(missing_ok=True)
+    # Resume treats an existing destination as complete.
+    with atomic_output(save_path, "wb") as output:
+        img.save(output, format="PNG")
 
 
 async def download_batch(
